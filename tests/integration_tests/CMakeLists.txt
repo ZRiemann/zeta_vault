@@ -14,3 +14,12 @@ zeta_vault_enable_warnings(zeta_vault_integration_tests)
 
 include(GoogleTest)
 gtest_discover_tests(zeta_vault_integration_tests)
+
+add_dependencies(zeta_vault_integration_tests zeta_vault_server)
+foreach(flag IN ITEMS -h --help)
+  add_test(NAME server_help_${flag}
+    COMMAND ${CMAKE_COMMAND} -E env --unset=HOME
+            $<TARGET_FILE:zeta_vault_server> ${flag})
+  set_tests_properties(server_help_${flag} PROPERTIES
+    PASS_REGULAR_EXPRESSION "-h, --help" TIMEOUT 5)
+endforeach()

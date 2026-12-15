@@ -270,6 +270,31 @@ secure_bytes vault_store::get(std::string_view id) const {
   return found->second.clone();
 }
 
+secure_bytes vault_store::synthetic_value(std::string_view id) const {
+  require_unlocked();
+  if (!is_valid_secret_id(id)) {
+    throw std::invalid_argument("invalid secret identifier");
+  }
+  struct scratch {
+    std::array<unsigned char, crypto_auth_hmacsha256_KEYBYTES> subkey{};
+    std::array<unsigned char, crypto_auth_hmacsha256_BYTES> mac{};
+    std::array<char, 33> hex{};
+    ~scratch() noexcept { sodium_memzero(this, sizeof(*this)); }
+  } output;
+  static_assert(crypto_kdf_KEYBYTES == std::tuple_size_v<key_type>);
+  constexpr char context[] = "ZVMask01";
+  static_assert(sizeof(context) == crypto_kdf_CONTEXTBYTES + 1);
+  if (crypto_kdf_derive_from_key(output.subkey.data(), output.subkey.size(), 1,
+                                 context, key_.data()) != 0 ||
+      crypto_auth_hmacsha256(output.mac.data(),
+                             reinterpret_cast<const unsigned char *>(id.data()),
+                             id.size(), output.subkey.data()) != 0) {
+    throw std::runtime_error("vault read failed");
+  }
+  sodium_bin2hex(output.hex.data(), output.hex.size(), output.mac.data(), 16);
+  return secure_bytes{std::as_bytes(std::span{output.hex}.first<32>())};
+}
+
 bool vault_store::remove(std::string_view id) {
   require_unlocked();
   if (!is_valid_secret_id(id)) {

@@ -10,8 +10,8 @@ extern "C" {
 #endif
 
 #define ZETA_VAULT_API_VERSION_MAJOR 0
-#define ZETA_VAULT_API_VERSION_MINOR 2
-#define ZETA_VAULT_API_VERSION_PATCH 1
+#define ZETA_VAULT_API_VERSION_MINOR 3
+#define ZETA_VAULT_API_VERSION_PATCH 0
 
 /**
  * Opaque zeta_vault client handle.
@@ -61,7 +61,7 @@ typedef struct zeta_vault_secret_id {
   size_t size;
 } zeta_vault_secret_id_t;
 
-/** Library-owned list returned by zeta_vault_client_list_secrets. */
+/** Library-owned list returned by the list operations. */
 typedef struct zeta_vault_secret_id_list {
   /** Identifier elements, or NULL when the list is empty. */
   zeta_vault_secret_id_t *items;
@@ -92,7 +92,11 @@ ZETA_VAULT_API zeta_vault_status_t zeta_vault_client_put_secret(
     zeta_vault_client_t *client, const char *secret_id, size_t secret_id_size,
     const uint8_t *secret, size_t secret_size);
 
-/** Retrieves an exportable secret into a library-owned secure buffer. */
+/**
+ * Retrieves an exportable secret into a library-owned secure buffer.
+ * Full wildcard readers receive OK and 32 synthetic hex bytes for a missing
+ * ID outside their list grants. Success alone does not establish existence.
+ */
 ZETA_VAULT_API zeta_vault_status_t zeta_vault_client_get_secret(
     zeta_vault_client_t *client, const char *secret_id, size_t secret_id_size,
     zeta_vault_secret_t *out_secret);
@@ -101,13 +105,67 @@ ZETA_VAULT_API zeta_vault_status_t zeta_vault_client_get_secret(
 ZETA_VAULT_API zeta_vault_status_t zeta_vault_client_remove_secret(
     zeta_vault_client_t *client, const char *secret_id, size_t secret_id_size);
 
-/** Lists all secret identifiers in lexical order. */
+/** Lists all visible identifiers in lexical order. */
 ZETA_VAULT_API zeta_vault_status_t zeta_vault_client_list_secrets(
     zeta_vault_client_t *client, zeta_vault_secret_id_list_t *out_list);
 
-/** Locks the server until it is restarted and interactively unlocked. */
+/**
+ * Lists visible identifiers matching an exact ID, prefix*, *suffix,
+ * *substring* or * in lexical order. Supply a nonempty, length-delimited
+ * pattern. An empty result is successful. Release with
+ * zeta_vault_secret_id_list_free. Partial list grants restrict every result.
+ */
+ZETA_VAULT_API zeta_vault_status_t zeta_vault_client_list_secrets_matching(
+    zeta_vault_client_t *client, const char *pattern, size_t pattern_size,
+    zeta_vault_secret_id_list_t *out_list);
+
+/** Requests a global lock. A protected server requires the password variant. */
 ZETA_VAULT_API zeta_vault_status_t
 zeta_vault_client_lock(zeta_vault_client_t *client);
+
+/** Nonzero only when the last call returned a valid password challenge. */
+ZETA_VAULT_API int
+zeta_vault_client_password_required(const zeta_vault_client_t *client);
+
+/**
+ * Stores a secret with a single-operation password. All password variants
+ * borrow 1..4096 bytes for the call and never read a terminal. An exempt
+ * operation completes without testing the password.
+ */
+ZETA_VAULT_API zeta_vault_status_t zeta_vault_client_put_secret_with_password(
+    zeta_vault_client_t *client, const char *secret_id, size_t secret_id_size,
+    const uint8_t *secret, size_t secret_size, const uint8_t *password,
+    size_t password_size);
+
+/** Reads with the same wildcard masking rules as get_secret. */
+ZETA_VAULT_API zeta_vault_status_t zeta_vault_client_get_secret_with_password(
+    zeta_vault_client_t *client, const char *secret_id, size_t secret_id_size,
+    zeta_vault_secret_t *out_secret, const uint8_t *password,
+    size_t password_size);
+
+/** Removes one secret, supplying a password if challenged. */
+ZETA_VAULT_API zeta_vault_status_t
+zeta_vault_client_remove_secret_with_password(zeta_vault_client_t *client,
+                                              const char *secret_id,
+                                              size_t secret_id_size,
+                                              const uint8_t *password,
+                                              size_t password_size);
+
+/** Lists visible identifiers, supplying a password if challenged. */
+ZETA_VAULT_API zeta_vault_status_t zeta_vault_client_list_secrets_with_password(
+    zeta_vault_client_t *client, zeta_vault_secret_id_list_t *out_list,
+    const uint8_t *password, size_t password_size);
+
+/** As above with a filter. A password does not expand partial list grants. */
+ZETA_VAULT_API zeta_vault_status_t
+zeta_vault_client_list_secrets_matching_with_password(
+    zeta_vault_client_t *client, const char *pattern, size_t pattern_size,
+    zeta_vault_secret_id_list_t *out_list, const uint8_t *password,
+    size_t password_size);
+
+/** Locks the server until restart and interactive unlock. */
+ZETA_VAULT_API zeta_vault_status_t zeta_vault_client_lock_with_password(
+    zeta_vault_client_t *client, const uint8_t *password, size_t password_size);
 
 /**
  * Returns the most recent client-side diagnostic string.
@@ -123,7 +181,7 @@ zeta_vault_client_last_error(const zeta_vault_client_t *client);
 /** Securely erases and releases a secret returned by get_secret. */
 ZETA_VAULT_API void zeta_vault_secret_free(zeta_vault_secret_t *secret);
 
-/** Releases an identifier list returned by list_secrets. */
+/** Releases an identifier list returned by any list operation. */
 ZETA_VAULT_API void
 zeta_vault_secret_id_list_free(zeta_vault_secret_id_list_t *list);
 

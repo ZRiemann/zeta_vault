@@ -20,11 +20,90 @@ zeta_agent / zeta_trader / 第三方程序
 ~<zeta_vault/zeta_vault.hpp>~ 即可使用 header-only RAII 封装；项目不提供
 独立 C++ ABI 动态库。
 
+运行 ~zeta_vault_server -h~ 或 ~zeta_vault_server --help~ 可查看启动选项，
+无需输入主密码，也不会启动服务。
+
+** 注册客户端
+
+#+begin_example
+zeta_vault_server [--vault PATH] [--socket PATH] [--permission PATH]
+#+end_example
+
+*升级提醒* 省略权限文件或使用 ~[]~ 时，只有 ~ping~ 免密。升级前请为无人值守程序
+登记实际可执行文件的 SHA-512。用 ~sha512sum~ 输出的 128 位十六进制摘要替换已启用
+程序的占位符。同一组可以登记多个版本或多个共用权限的程序。
+
+#+begin_src sh
+sha512sum /path/to/zeta_trader_hpx /path/to/zeta_trader_md
+zeta_vault_server --vault ~/private/vault.bin --permission ~/private/permission.json
+#+end_src
+
+#+begin_src json
+[
+  {
+    "name": "zeta_trader",
+    "enabled": true,
+    "executables": [
+      {"enabled": true, "sha512": "<sha512sum-zeta_trader_hpx>"},
+      {"enabled": false, "sha512": "<sha512sum-zeta_trader_md>"}
+    ],
+    "permissions": {
+      "get": ["ctp_*", "*user"],
+      "put": ["id_1", "id_2"],
+      "remove": [],
+      "list": ["ctp_*", "*github*"]
+    }
+  }
+]
+#+end_src
+
+权限文件使用严格 JSON 数组，不允许注释和尾逗号。每组必须提供唯一的非空名称、
+非空的可执行程序数组和权限对象。启用的摘要不区分大小写，全局唯一。未知字段、重复字段、
+非法规则或文件读取失败都会阻止启动。文件不得超过 1 MiB，必须是当前有效用户或
+root 拥有的普通文件，末级路径不能是符号链接，组和其他用户不能有写权限。
+建议保存在私有目录并设为 0600。变更配置或更新程序摘要后重启生效。
+
+应用组和可执行程序均可设置布尔字段 ~enabled~，省略时默认为 ~true~。
+组设为 ~false~ 时整组停用，子项不能覆盖。只停用一个程序时，将该条目设为
+~false~ 即可。禁用项仍须提供字符串类型的 ~sha512~，可以暂留占位符或重复摘要。
+重新启用前请填写有效且唯一的摘要。禁用仅取消该条目的免密授权，仍可凭主密码
+执行操作。全部禁用与空数组 ~[]~ 等效。
+
+四种操作分别用数组配置免密范围，任一规则命中即可。省略或 ~[]~ 表示没有免密权限。
+~get~、~put~ 和 ~list~ 支持精确 ID、~prefix*~、~*suffix~、~*part*~ 和 ~*~。
+星号匹配零个或多个字符，首尾各允许一个。空模式、~**~ 和中间的星号均非法。
+文字部分须能出现在合法 ID 中，最长 63 字节，含星号的模式最长 65 字节。
+~remove~ 数组只接受精确 ID。~lock~ 始终需要主密码。
+
+升级服务端前，将 ~"list": true~ 改为 ~"list": ["*"]~，将 ~"list": false~ 改为
+~"list": []~。将 ~remove~ 中的通配规则替换为明确的 ID 或清空数组。
+旧规则会阻止服务启动，禁用组也必须迁移。
+
+服务端只返回同时匹配查询条件和 ~list~ 免密范围的 ID。越界查询成功返回空列表，
+传入密码也不会扩大已有的部分权限。没有任何 ~list~ 免密规则时，每次查询都需要
+验证主密码，验证成功后只应用查询条件。
+
+*无人值守程序注意* 当 ~get~ 含有 ~"*"~ 时，查询 ~list~ 免密范围外不存在的合法
+ID 也会成功，返回稳定的 32 字符小写十六进制串。~ctl get~ 也会将其写入输出文件。
+调用方可能将该值作为错误凭据提交给下游服务。需要可靠区分缺失 ID 时，优先配置
+精确 ID 或前后缀规则。其他已授权读取仍返回 ~NOT_FOUND~。长度、格式或下游校验
+仍可能暴露 ID 是否存在。
+
 ** API 与管理客户端
 
-v0.2.1 C API 支持连接与 ping、写入或替换可导出 secret、读取 secret、删除
-secret、按字典序列出全部 secret ID，以及锁定服务。锁定后必须重新启动服务并
+C API 支持连接与 ping、写入或替换可导出 secret、读取 secret、删除
+secret、按字典序列出可见的 secret ID（可选过滤），以及锁定服务。锁定后必须重新启动服务并
 交互输入 master password。
+
+旧接口不主动提示输入。收到 ~ACCESS_DENIED~ 后，可用
+~zeta_vault_client_password_required~ 判断是否收到有效挑战。~_with_password~
+变体在原参数末尾追加借用的密码字节指针和长度（1 到 4096 字节）。C++ 重载在末尾
+接受 ~std::string_view~。命中免密规则时，即使传入密码也不会验证。一次密码验证只
+放行当前请求。需要执行受保护操作时，请同步更新客户端库和管理工具。
+
+~ctl~ 收到挑战后会断开连接，在 ~/dev/tty~ 关闭回显并提示一次主密码，然后重连
+获取新挑战。无终端、密码错误或通信失败时命令失败。通信失败不会触发自动重试。
+输入时间不占用 10 秒认证期限。
 
 client 创建失败后，在同一线程中立即传入 ~NULL~ 调用
 ~zeta_vault_client_last_error~ 可获取详细诊断。C++ wrapper 会自动将该信息
@@ -39,8 +118,18 @@ zeta_vault_ctl [--socket PATH] [--timeout-ms MS] put-utf8 <secret_id>
 zeta_vault_ctl [--socket PATH] [--timeout-ms MS] get <secret_id> <secret-path>
 zeta_vault_ctl [--socket PATH] [--timeout-ms MS] show-utf8 <secret_id>
 zeta_vault_ctl [--socket PATH] [--timeout-ms MS] remove <secret_id>
-zeta_vault_ctl [--socket PATH] [--timeout-ms MS] list
+zeta_vault_ctl [--socket PATH] [--timeout-ms MS] list [pattern]
 #+end_src
+
+只有 ~list~ 接受查询模式。使用引号避免 shell 展开通配符，例如
+~zeta_vault_ctl list '*github*'~。省略模式时列出全部可见 ID。没有匹配时不输出内容，
+退出码为 0。即使权限使用通配符，读、写、删除命令及 API 也只接受单个精确 ID。
+
+C 调用 ~zeta_vault_client_list_secrets_matching~ 或
+~zeta_vault_client_list_secrets_matching_with_password~，使用
+~zeta_vault_secret_id_list_free~ 释放结果。C++ 使用 ~list_matching(pattern)~ 或
+~list_matching(pattern, password)~。原有 ~list()~ 和 ~list(password)~ 保留空载荷。
+请先升级服务端再使用过滤查询。过滤请求被拒绝时，客户端不会自动重试全量查询。
 
 ~put~ 按原始字节读取文件，仅接受当前 UID 拥有、组和其他用户无任何权限的
 非符号链接普通文件。~get~ 原子创建新的 0600 文件，并拒绝覆盖已有路径。
@@ -70,12 +159,13 @@ stdout，也拒绝空值、二进制、多行、非法 UTF-8 以及终端控制�
 - vault 文件持有进程级排他锁，避免多个服务并发覆盖同一密文文件。
 - Unix Socket 与父目录保持私有；Linux 客户端和服务端通过 ~SO_PEERCRED~
   双向检查有效 UID。
-- 不设置 admin 密码、角色或 ACL；同一 UID 下的进程具有相同 vault 权限。
+- Server 通过对端主程序摘要查找免密规则。无法识别时无免密权限。明文权限文件
+  需要独立保护，启动密码不验证文件完整性。
 - 服务端 secret 使用 libsodium 安全内存；临时明文协议和持久化 buffer 会被
   显式清零。
 
 当前版本主要防止静态存储泄露、参数/环境变量误泄露及跨用户访问。它尚不能
-隔离同一 UID 下互不信任的进程。按应用划分的 capability/ACL、审计、回滚
+隔离同一 UID 下互不信任的进程。避免给解释器或 ctl 授予宽泛免密权限。审计、回滚
 保护、密钥轮换，以及私钥签名或模型代理等“不导出 secret”的 operation API
 属于后续工作。客户端调用 ~get_secret~ 后，明文必然进入客户端自身内存。
 

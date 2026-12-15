@@ -7,6 +7,7 @@
 #include <memory>
 #include <new>
 #include <span>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -18,7 +19,8 @@
 #include <unistd.h>
 
 #include "common/io.h"
-#include "common/secret_id.h"
+#include "common/secret_id_pattern.h"
+#include "protocol/password_auth.h"
 #include "protocol/protocol.h"
 
 /** Internal client state hidden behind the stable C ABI. */
@@ -26,6 +28,7 @@ struct zeta_vault_client {
   int socket{-1};
   std::uint64_t next_request_id{1};
   std::string last_error;
+  bool password_required{false};
 };
 
 namespace {
@@ -57,6 +60,7 @@ zeta_vault_status_t set_error(zeta_vault_client_t *client,
                               zeta_vault_status_t status,
                               std::string message) noexcept {
   if (client != nullptr) {
+    client->password_required = false;
     try {
       client->last_error = std::move(message);
     } catch (...) {
@@ -145,14 +149,15 @@ zeta_vault_status_t connect_socket(std::string_view endpoint,
   return ZETA_VAULT_STATUS_OK;
 }
 
-zeta_vault_status_t transact(zeta_vault_client_t *client,
-                             message_type request_type,
-                             std::span<const std::byte> payload,
-                             z::vault::protocol::response_payload &response) {
+zeta_vault_status_t
+exchange_frame(zeta_vault_client_t *client, message_type request_type,
+               std::span<const std::byte> payload,
+               z::vault::protocol::response_payload &response) {
   if (client == nullptr || client->socket < 0) {
     return set_error(client, ZETA_VAULT_STATUS_INVALID_ARGUMENT,
                      "client is not connected");
   }
+  client->password_required = false;
   client->last_error.clear();
   const auto request_id = client->next_request_id++;
   if (client->next_request_id == 0) {
@@ -200,6 +205,55 @@ zeta_vault_status_t transact(zeta_vault_client_t *client,
   }
   client->last_error = response.diagnostic;
   return response.status;
+}
+
+struct borrowed_password {
+  const uint8_t *data;
+  std::size_t size;
+};
+
+zeta_vault_status_t transact(zeta_vault_client_t *client, message_type type,
+                             std::span<const std::byte> payload,
+                             z::vault::protocol::response_payload &response,
+                             const borrowed_password *password = nullptr) {
+  using namespace z::vault::protocol;
+  if (password && (!password->data || password->size == 0 ||
+                   password->size > maximum_password_size)) {
+    return set_error(client, ZETA_VAULT_STATUS_INVALID_ARGUMENT,
+                     "invalid master password length");
+  }
+  const auto request_id = client ? client->next_request_id : 0;
+  auto status = exchange_frame(client, type, payload, response);
+  if (status != ZETA_VAULT_STATUS_ACCESS_DENIED || response.data.empty())
+    return status;
+
+  auth_challenge challenge;
+  if (!challenge.decode(response.data)) {
+    return fail_transaction(client, ZETA_VAULT_STATUS_PROTOCOL_ERROR,
+                            "invalid password challenge");
+  }
+  if (!password) {
+    client->password_required = true;
+    return status;
+  }
+
+  auth_proof proof{};
+  struct proof_guard {
+    auth_proof &bytes;
+    ~proof_guard() noexcept { sodium_memzero(bytes.data(), bytes.size()); }
+  } guard{proof};
+  try {
+    password_key key{
+        {reinterpret_cast<const char *>(password->data), password->size},
+        challenge.salt};
+    key.sign(auth_transcript{challenge, type, request_id, payload}, proof);
+  } catch (const std::exception &) {
+    return fail_transaction(client, ZETA_VAULT_STATUS_CRYPTO_ERROR,
+                            "authentication proof generation failed");
+  }
+  response.data.clear();
+  return exchange_frame(client, message_type::auth_proof_request, proof,
+                        response);
 }
 
 } // namespace
@@ -276,11 +330,14 @@ zeta_vault_status_t zeta_vault_client_ping(zeta_vault_client_t *client) {
   }
 }
 
-zeta_vault_status_t zeta_vault_client_put_secret(zeta_vault_client_t *client,
-                                                 const char *secret_id,
-                                                 size_t secret_id_size,
-                                                 const uint8_t *secret,
-                                                 size_t secret_size) {
+} // extern "C"
+
+namespace {
+zeta_vault_status_t put_secret_impl(zeta_vault_client_t *client,
+                                    const char *secret_id,
+                                    size_t secret_id_size,
+                                    const uint8_t *secret, size_t secret_size,
+                                    const borrowed_password *password) {
   if (!valid_id(secret_id, secret_id_size) ||
       (secret == nullptr && secret_size != 0)) {
     return set_error(client, ZETA_VAULT_STATUS_INVALID_ARGUMENT,
@@ -294,8 +351,8 @@ zeta_vault_status_t zeta_vault_client_put_secret(zeta_vault_client_t *client,
     wipe_guard payload_guard{payload};
     z::vault::protocol::response_payload response;
     wipe_guard response_guard{response.data};
-    return transact(client, message_type::put_secret_request, payload,
-                    response);
+    return transact(client, message_type::put_secret_request, payload, response,
+                    password);
   } catch (const std::bad_alloc &) {
     return set_error(client, ZETA_VAULT_STATUS_INTERNAL_ERROR,
                      "memory allocation failed");
@@ -308,10 +365,11 @@ zeta_vault_status_t zeta_vault_client_put_secret(zeta_vault_client_t *client,
   }
 }
 
-zeta_vault_status_t
-zeta_vault_client_get_secret(zeta_vault_client_t *client, const char *secret_id,
-                             size_t secret_id_size,
-                             zeta_vault_secret_t *out_secret) {
+zeta_vault_status_t get_secret_impl(zeta_vault_client_t *client,
+                                    const char *secret_id,
+                                    size_t secret_id_size,
+                                    zeta_vault_secret_t *out_secret,
+                                    const borrowed_password *password) {
   if (out_secret == nullptr || !valid_id(secret_id, secret_id_size)) {
     return set_error(client, ZETA_VAULT_STATUS_INVALID_ARGUMENT,
                      "invalid secret identifier or output buffer");
@@ -322,8 +380,8 @@ zeta_vault_client_get_secret(zeta_vault_client_t *client, const char *secret_id,
         std::string_view{secret_id, secret_id_size});
     z::vault::protocol::response_payload response;
     wipe_guard response_guard{response.data};
-    const auto status =
-        transact(client, message_type::get_secret_request, payload, response);
+    const auto status = transact(client, message_type::get_secret_request,
+                                 payload, response, password);
     if (status != ZETA_VAULT_STATUS_OK) {
       return status;
     }
@@ -352,9 +410,10 @@ zeta_vault_client_get_secret(zeta_vault_client_t *client, const char *secret_id,
   }
 }
 
-zeta_vault_status_t zeta_vault_client_remove_secret(zeta_vault_client_t *client,
-                                                    const char *secret_id,
-                                                    size_t secret_id_size) {
+zeta_vault_status_t remove_secret_impl(zeta_vault_client_t *client,
+                                       const char *secret_id,
+                                       size_t secret_id_size,
+                                       const borrowed_password *password) {
   if (!valid_id(secret_id, secret_id_size)) {
     return set_error(client, ZETA_VAULT_STATUS_INVALID_ARGUMENT,
                      "invalid secret identifier");
@@ -365,7 +424,7 @@ zeta_vault_status_t zeta_vault_client_remove_secret(zeta_vault_client_t *client,
     z::vault::protocol::response_payload response;
     wipe_guard response_guard{response.data};
     return transact(client, message_type::remove_secret_request, payload,
-                    response);
+                    response, password);
   } catch (const std::bad_alloc &) {
     return set_error(client, ZETA_VAULT_STATUS_INTERNAL_ERROR,
                      "memory allocation failed");
@@ -378,19 +437,40 @@ zeta_vault_status_t zeta_vault_client_remove_secret(zeta_vault_client_t *client,
   }
 }
 
+struct borrowed_pattern {
+  const char *data;
+  size_t size;
+};
+
 zeta_vault_status_t
-zeta_vault_client_list_secrets(zeta_vault_client_t *client,
-                               zeta_vault_secret_id_list_t *out_list) {
+list_secrets_impl(zeta_vault_client_t *client,
+                  zeta_vault_secret_id_list_t *out_list,
+                  const borrowed_password *password,
+                  const borrowed_pattern *filter = nullptr) {
   if (out_list == nullptr) {
     return set_error(client, ZETA_VAULT_STATUS_INVALID_ARGUMENT,
                      "invalid secret identifier list output");
   }
   *out_list = {};
   try {
+    std::vector<std::byte> payload;
+    if (filter) {
+      if (!filter->data ||
+          filter->size > z::vault::maximum_secret_id_pattern_size) {
+        return set_error(client, ZETA_VAULT_STATUS_INVALID_ARGUMENT,
+                         "invalid list pattern");
+      }
+      payload =
+          z::vault::protocol::encode_list_request({filter->data, filter->size});
+    }
     z::vault::protocol::response_payload response;
     wipe_guard response_guard{response.data};
-    const auto status =
-        transact(client, message_type::list_secrets_request, {}, response);
+    const auto status = transact(client, message_type::list_secrets_request,
+                                 payload, response, password);
+    if (filter && response.status == ZETA_VAULT_STATUS_INVALID_ARGUMENT) {
+      return set_error(client, status,
+                       "server rejected list filter: check server support");
+    }
     if (status != ZETA_VAULT_STATUS_OK) {
       return status;
     }
@@ -426,6 +506,9 @@ zeta_vault_client_list_secrets(zeta_vault_client_t *client,
       items[index].size = identifier.size();
     }
     return ZETA_VAULT_STATUS_OK;
+  } catch (const std::invalid_argument &exception) {
+    return set_error(client, ZETA_VAULT_STATUS_INVALID_ARGUMENT,
+                     exception.what());
   } catch (const std::bad_alloc &) {
     zeta_vault_secret_id_list_free(out_list);
     return set_error(client, ZETA_VAULT_STATUS_INTERNAL_ERROR,
@@ -441,11 +524,12 @@ zeta_vault_client_list_secrets(zeta_vault_client_t *client,
   }
 }
 
-zeta_vault_status_t zeta_vault_client_lock(zeta_vault_client_t *client) {
+zeta_vault_status_t lock_impl(zeta_vault_client_t *client,
+                              const borrowed_password *password) {
   try {
     z::vault::protocol::response_payload response;
     wipe_guard response_guard{response.data};
-    return transact(client, message_type::lock_request, {}, response);
+    return transact(client, message_type::lock_request, {}, response, password);
   } catch (const std::exception &exception) {
     return set_error(client, ZETA_VAULT_STATUS_INTERNAL_ERROR,
                      exception.what());
@@ -453,6 +537,102 @@ zeta_vault_status_t zeta_vault_client_lock(zeta_vault_client_t *client) {
     return set_error(client, ZETA_VAULT_STATUS_INTERNAL_ERROR,
                      "unexpected client error");
   }
+}
+
+} // namespace
+
+extern "C" {
+
+int zeta_vault_client_password_required(const zeta_vault_client_t *client) {
+  return client && client->password_required;
+}
+
+zeta_vault_status_t zeta_vault_client_put_secret(zeta_vault_client_t *client,
+                                                 const char *secret_id,
+                                                 size_t secret_id_size,
+                                                 const uint8_t *secret,
+                                                 size_t secret_size) {
+  return put_secret_impl(client, secret_id, secret_id_size, secret, secret_size,
+                         nullptr);
+}
+
+zeta_vault_status_t zeta_vault_client_put_secret_with_password(
+    zeta_vault_client_t *client, const char *secret_id, size_t secret_id_size,
+    const uint8_t *secret, size_t secret_size, const uint8_t *password,
+    size_t password_size) {
+  const borrowed_password input{password, password_size};
+  return put_secret_impl(client, secret_id, secret_id_size, secret, secret_size,
+                         &input);
+}
+
+zeta_vault_status_t
+zeta_vault_client_get_secret(zeta_vault_client_t *client, const char *secret_id,
+                             size_t secret_id_size,
+                             zeta_vault_secret_t *out_secret) {
+  return get_secret_impl(client, secret_id, secret_id_size, out_secret,
+                         nullptr);
+}
+
+zeta_vault_status_t zeta_vault_client_get_secret_with_password(
+    zeta_vault_client_t *client, const char *secret_id, size_t secret_id_size,
+    zeta_vault_secret_t *out_secret, const uint8_t *password,
+    size_t password_size) {
+  const borrowed_password input{password, password_size};
+  return get_secret_impl(client, secret_id, secret_id_size, out_secret, &input);
+}
+
+zeta_vault_status_t zeta_vault_client_remove_secret(zeta_vault_client_t *client,
+                                                    const char *secret_id,
+                                                    size_t secret_id_size) {
+  return remove_secret_impl(client, secret_id, secret_id_size, nullptr);
+}
+
+zeta_vault_status_t zeta_vault_client_remove_secret_with_password(
+    zeta_vault_client_t *client, const char *secret_id, size_t secret_id_size,
+    const uint8_t *password, size_t password_size) {
+  const borrowed_password input{password, password_size};
+  return remove_secret_impl(client, secret_id, secret_id_size, &input);
+}
+
+zeta_vault_status_t
+zeta_vault_client_list_secrets(zeta_vault_client_t *client,
+                               zeta_vault_secret_id_list_t *out_list) {
+  return list_secrets_impl(client, out_list, nullptr);
+}
+
+zeta_vault_status_t zeta_vault_client_list_secrets_with_password(
+    zeta_vault_client_t *client, zeta_vault_secret_id_list_t *out_list,
+    const uint8_t *password, size_t password_size) {
+  const borrowed_password input{password, password_size};
+  return list_secrets_impl(client, out_list, &input);
+}
+
+zeta_vault_status_t zeta_vault_client_list_secrets_matching(
+    zeta_vault_client_t *client, const char *pattern, size_t pattern_size,
+    zeta_vault_secret_id_list_t *out_list) {
+  const borrowed_pattern filter{pattern, pattern_size};
+  return list_secrets_impl(client, out_list, nullptr, &filter);
+}
+
+zeta_vault_status_t zeta_vault_client_list_secrets_matching_with_password(
+    zeta_vault_client_t *client, const char *pattern, size_t pattern_size,
+    zeta_vault_secret_id_list_t *out_list, const uint8_t *password,
+    size_t password_size) {
+  const borrowed_pattern filter{pattern, pattern_size};
+  const borrowed_password input{password, password_size};
+  return list_secrets_impl(client, out_list, &input, &filter);
+}
+
+zeta_vault_status_t zeta_vault_client_lock(zeta_vault_client_t *client) {
+  return lock_impl(client, nullptr);
+}
+
+zeta_vault_status_t
+zeta_vault_client_lock_with_password(zeta_vault_client_t *client,
+                                     const uint8_t *password,
+                                     size_t password_size) {
+  const borrowed_password input{password, password_size};
+  return lock_impl(client, &input);
 }
 
 const char *zeta_vault_client_last_error(const zeta_vault_client_t *client) {

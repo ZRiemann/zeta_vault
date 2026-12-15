@@ -39,6 +39,9 @@ public:
   /** Retrieves a secret copy into secure storage. */
   [[nodiscard]] secure_bytes get(std::string_view id) const;
 
+  /** Returns a deterministic, nonpersistent value for a validated ID. */
+  [[nodiscard]] secure_bytes synthetic_value(std::string_view id) const;
+
   /** Removes a secret and persists the vault. */
   [[nodiscard]] bool remove(std::string_view id);
 

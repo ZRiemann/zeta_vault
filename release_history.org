@@ -1,5 +1,17 @@
 #+TITLE: zeta_vault Release History
 
+** v1.4.0 - 2026-12-15T11:44:02Z
+:PROPERTIES:
+:CUSTOM_ID: v1.4.0
+:END:
+
+- Register executable SHA-512 digests for per-operation password exemptions.
+  Without grants, only ping is password-free. Register unattended clients before upgrading.
+- Add password authentication and filtered secret ID lists to the C and C++ APIs and CLI.
+- With a wildcard get grant covering all IDs, a missing ID outside list permissions
+  returns success with a stable 32-character hexadecimal placeholder.
+- Add unit and integration coverage. Builds and tests were not run for this commit.
+
 ** v1.3.2 - 2026-11-04T03:22:16Z
 :PROPERTIES:
 :CUSTOM_ID: v1.3.2

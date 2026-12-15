@@ -142,10 +142,87 @@ public:
     check(zeta_vault_client_remove_secret(handle_, id.data(), id.size()));
   }
 
-  /** Lists all secret identifiers in lexical order. */
+  /** Lists all visible identifiers in lexical order. */
   [[nodiscard]] std::vector<std::string> list() {
     zeta_vault_secret_id_list_t identifiers{};
     check(zeta_vault_client_list_secrets(handle_, &identifiers));
+    return take_list(identifiers);
+  }
+
+  /** Lists visible IDs matching an exact ID, prefix*, *suffix, *part* or *. */
+  [[nodiscard]] std::vector<std::string>
+  list_matching(std::string_view pattern) {
+    zeta_vault_secret_id_list_t identifiers{};
+    check(zeta_vault_client_list_secrets_matching(
+        handle_, pattern.data(), pattern.size(), &identifiers));
+    return take_list(identifiers);
+  }
+
+  /** Requests a global lock without authentication (normally denied). */
+  void lock() { check(zeta_vault_client_lock(handle_)); }
+
+  /** True only when the preceding operation returned a valid challenge. */
+  [[nodiscard]] bool password_required() const noexcept {
+    return zeta_vault_client_password_required(handle_) != 0;
+  }
+
+  /** Stores a secret, supplying a one-operation password if challenged. */
+  void put(std::string_view id, std::span<const std::byte> value,
+           std::string_view password) {
+    check(zeta_vault_client_put_secret_with_password(
+        handle_, id.data(), id.size(),
+        reinterpret_cast<const std::uint8_t *>(value.data()), value.size(),
+        password_bytes(password), password.size()));
+  }
+
+  /** Retrieves a secret with a borrowed password if challenged. */
+  [[nodiscard]] secret get(std::string_view id, std::string_view password) {
+    zeta_vault_secret_t value{};
+    check(zeta_vault_client_get_secret_with_password(
+        handle_, id.data(), id.size(), &value, password_bytes(password),
+        password.size()));
+    return secret{value};
+  }
+
+  /** Removes a secret with a borrowed password if challenged. */
+  void remove(std::string_view id, std::string_view password) {
+    check(zeta_vault_client_remove_secret_with_password(
+        handle_, id.data(), id.size(), password_bytes(password),
+        password.size()));
+  }
+
+  /** Lists identifiers with a borrowed password if challenged. */
+  [[nodiscard]] std::vector<std::string> list(std::string_view password) {
+    zeta_vault_secret_id_list_t identifiers{};
+    check(zeta_vault_client_list_secrets_with_password(
+        handle_, &identifiers, password_bytes(password), password.size()));
+    return take_list(identifiers);
+  }
+
+  /** Filters visible IDs, supplying a password only if challenged. */
+  [[nodiscard]] std::vector<std::string>
+  list_matching(std::string_view pattern, std::string_view password) {
+    zeta_vault_secret_id_list_t identifiers{};
+    check(zeta_vault_client_list_secrets_matching_with_password(
+        handle_, pattern.data(), pattern.size(), &identifiers,
+        password_bytes(password), password.size()));
+    return take_list(identifiers);
+  }
+
+  /** Locks the server with a one-operation password. */
+  void lock(std::string_view password) {
+    check(zeta_vault_client_lock_with_password(
+        handle_, password_bytes(password), password.size()));
+  }
+
+private:
+  static const std::uint8_t *
+  password_bytes(std::string_view password) noexcept {
+    return reinterpret_cast<const std::uint8_t *>(password.data());
+  }
+
+  static std::vector<std::string>
+  take_list(zeta_vault_secret_id_list_t &identifiers) {
     try {
       std::vector<std::string> result;
       result.reserve(identifiers.count);
@@ -161,10 +238,6 @@ public:
     }
   }
 
-  /** Locks the server. */
-  void lock() { check(zeta_vault_client_lock(handle_)); }
-
-private:
   void create(const char *endpoint, std::uint32_t timeout_ms) {
     zeta_vault_client_options_t options{};
     options.struct_size = sizeof(options);

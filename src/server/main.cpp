@@ -1,3 +1,4 @@
+#include <atomic>
 #include <csignal>
 #include <cstdlib>
 #include <filesystem>
@@ -12,49 +13,68 @@
 #include "common/hidden_input.h"
 #include "common/io.h"
 #include "server/server.h"
-#include "storage/vault_store.h"
 
 namespace {
 
-volatile std::sig_atomic_t stop_requested = 0;
+static_assert(std::atomic_bool::is_always_lock_free);
+std::atomic_bool stop_requested{false};
 
-void handle_signal(int) noexcept { stop_requested = 1; }
+void handle_signal(int) noexcept { stop_requested = true; }
 
 /** Parsed command-line paths for the server process. */
 struct command_line {
   std::string vault_path;
   std::string endpoint;
+  std::string permission;
 };
 
 void print_usage(std::string_view executable) {
-  std::cout << "Usage: " << executable
-            << " [--vault PATH] [--socket PATH] [--help]\n";
+  std::cout
+      << "Usage: " << executable
+      << " [--vault PATH] [--socket PATH] [--permission PATH] [-h | --help]\n"
+      << "Start the local vault server. Enter the master password "
+         "interactively.\n\n"
+      << "  --vault PATH   Open or create the encrypted vault file.\n"
+      << "  --socket PATH  Listen on this Unix socket.\n"
+      << "  --permission PATH  Load JSON password exemptions (default: none).\n"
+      << "  -h, --help     Show this help and exit.\n\n"
+      << "Example: " << executable << " --vault ~/private/vault.bin\n";
 }
 
 command_line parse_arguments(int argc, char **argv) {
-  command_line result{z::vault::io::default_vault_path(),
-                      z::vault::io::default_endpoint()};
+  const char *vault_path = nullptr;
+  const char *endpoint = nullptr;
+  const char *permission = nullptr;
   for (int index = 1; index < argc; ++index) {
     const std::string_view argument{argv[index]};
-    if (argument == "--help") {
+    if (argument == "-h" || argument == "--help") {
       print_usage(argv[0]);
       std::exit(0);
     }
-    if (argument == "--vault" || argument == "--socket") {
+    if (argument == "--vault" || argument == "--socket" ||
+        argument == "--permission") {
       if (++index >= argc) {
         throw std::invalid_argument(std::string{argument} +
                                     " requires a value");
       }
       if (argument == "--vault") {
-        result.vault_path = argv[index];
+        vault_path = argv[index];
+      } else if (argument == "--socket") {
+        endpoint = argv[index];
       } else {
-        result.endpoint = argv[index];
+        if (permission || argv[index][0] == '\0') {
+          throw std::invalid_argument(
+              "expected one nonempty --permission path");
+        }
+        permission = argv[index];
       }
       continue;
     }
     throw std::invalid_argument("unknown argument: " + std::string{argument});
   }
-  return result;
+  return {vault_path ? vault_path : z::vault::io::default_vault_path(),
+          endpoint ? endpoint : z::vault::io::default_endpoint(),
+          permission ? permission : ""};
 }
 
 } // namespace
@@ -67,7 +87,12 @@ int main(int argc, char **argv) {
     const auto options = parse_arguments(argc, argv);
     const bool creating = !std::filesystem::exists(options.vault_path);
 
-    std::unique_ptr<z::vault::vault_store> store;
+    z::vault::server_config config{options.vault_path, options.endpoint};
+    if (!options.permission.empty()) {
+      config.permissions =
+          z::vault::permission_registry::load(options.permission);
+    }
+    std::unique_ptr<z::vault::server> service;
     {
       auto password = z::vault::prompt_hidden_input(
           creating ? "Create vault master password: "
@@ -86,18 +111,15 @@ int main(int argc, char **argv) {
               "master password confirmation does not match");
         }
       }
-      store = std::make_unique<z::vault::vault_store>(options.vault_path,
-                                                      password.text());
+      service = std::make_unique<z::vault::server>(std::move(config),
+                                                   password.text());
     }
 
     if (std::signal(SIGINT, handle_signal) == SIG_ERR ||
         std::signal(SIGTERM, handle_signal) == SIG_ERR) {
       throw std::runtime_error("unable to install signal handlers");
     }
-    z::vault::server service{
-        z::vault::server_config{options.vault_path, options.endpoint},
-        std::move(store)};
-    return service.run(stop_requested);
+    return service->run(stop_requested);
   } catch (const std::exception &exception) {
     std::cerr << "zeta_vault_server: " << exception.what() << '\n';
     return 1;

@@ -26,7 +26,7 @@
 
 #include <zeta_vault/zeta_vault.hpp>
 
-#include "common/secret_id.h"
+#include "common/secret_id_pattern.h"
 
 namespace z::vault::ctl {
 namespace {
@@ -42,6 +42,7 @@ struct command_line {
   std::string socket;
   std::uint32_t timeout_ms{0};
   std::string secret_id;
+  std::string pattern;
   std::filesystem::path secret_path;
 };
 
@@ -132,12 +133,17 @@ void print_usage(std::string_view executable, std::ostream &output) {
          << " [--socket PATH] [--timeout-ms MS] show-utf8 ID\n"
          << "  " << executable
          << " [--socket PATH] [--timeout-ms MS] remove ID\n"
-         << "  " << executable << " [--socket PATH] [--timeout-ms MS] list\n\n"
+         << "  " << executable
+         << " [--socket PATH] [--timeout-ms MS] list [PATTERN]\n\n"
+         << "list filters visible IDs by exact ID, 'prefix*', '*suffix', "
+            "'*part*' or '*' (default). Quote wildcards.\n"
          << "ID must match ^[a-z][a-z0-9_]{0,62}$.\n"
          << "put requires a current-user-owned private regular file.\n"
          << "put-utf8 reads one hidden UTF-8 line from /dev/tty.\n"
          << "show-utf8 writes one display-safe UTF-8 line only to a terminal.\n"
-         << "get creates a new mode-0600 file and never overwrites.\n";
+         << "get creates a new mode-0600 file and never overwrites.\n"
+         << "Protected operations prompt once for the master password on "
+            "/dev/tty.\n";
 }
 
 [[nodiscard]] std::uint32_t parse_timeout(std::string_view value) {
@@ -207,8 +213,14 @@ void print_usage(std::string_view executable, std::ostream &output) {
   result.command = parse_operation(argv[index++]);
   const int remaining = argc - index;
   if (result.command == operation::list) {
-    if (remaining != 0) {
-      throw usage_error("list does not accept positional arguments");
+    if (remaining > 1) {
+      throw usage_error("list accepts at most one pattern");
+    }
+    if (remaining == 1) {
+      result.pattern = argv[index];
+      if (!is_valid_secret_id_pattern(result.pattern)) {
+        throw usage_error("invalid list pattern");
+      }
     }
     return result;
   }
@@ -501,15 +513,41 @@ void write_new_file_atomically(const std::filesystem::path &path,
   return client{command.socket, command.timeout_ms};
 }
 
+/** Release the denied connection before waiting for terminal input. */
+template <class Operation>
+auto perform(const command_line &command,
+             const hidden_input_reader &read_hidden_input,
+             Operation operation) {
+  {
+    auto vault = make_client(command);
+    try {
+      return operation(vault);
+    } catch (const z::vault::error &error) {
+      if (error.status() != ZETA_VAULT_STATUS_ACCESS_DENIED ||
+          !vault.password_required()) {
+        throw;
+      }
+    }
+  }
+  auto password =
+      read_hidden_input("Vault master password: ", 4096, "master password");
+  if (password.empty() || password.size() > 4096) {
+    throw std::invalid_argument("invalid master password length");
+  }
+  auto vault = make_client(command);
+  return operation(vault, password.text());
+}
+
 int execute(const command_line &command, std::ostream &output,
             const hidden_input_reader &read_hidden_input,
             bool output_is_terminal) {
   switch (command.command) {
   case operation::put: {
-    auto vault = make_client(command);
     auto data = read_private_file(command.secret_path);
     buffer_wipe_guard guard{data};
-    vault.put(command.secret_id, data);
+    perform(command, read_hidden_input, [&](client &vault, auto... password) {
+      vault.put(command.secret_id, data, password...);
+    });
     output << "stored " << command.secret_id << " (" << data.size()
            << " bytes)\n";
     return 0;
@@ -528,15 +566,18 @@ int execute(const command_line &command, std::ostream &output,
       throw std::runtime_error(
           "UTF-8 secret must contain one valid line without NUL bytes");
     }
-    auto vault = make_client(command);
-    vault.put(command.secret_id, data.bytes());
+    perform(command, read_hidden_input, [&](client &vault, auto... password) {
+      vault.put(command.secret_id, data.bytes(), password...);
+    });
     output << "stored " << command.secret_id << " (" << data.size()
            << " bytes)\n";
     return 0;
   }
   case operation::get: {
-    auto vault = make_client(command);
-    auto secret = vault.get(command.secret_id);
+    auto secret = perform(command, read_hidden_input,
+                          [&](client &vault, auto... password) {
+                            return vault.get(command.secret_id, password...);
+                          });
     write_new_file_atomically(command.secret_path, secret.bytes());
     output << "wrote " << secret.size() << " bytes to "
            << command.secret_path.string() << '\n';
@@ -546,8 +587,10 @@ int execute(const command_line &command, std::ostream &output,
     if (!output_is_terminal) {
       throw std::runtime_error("show-utf8 requires stdout to be a terminal");
     }
-    auto vault = make_client(command);
-    auto secret = vault.get(command.secret_id);
+    auto secret = perform(command, read_hidden_input,
+                          [&](client &vault, auto... password) {
+                            return vault.get(command.secret_id, password...);
+                          });
     if (secret.empty() || !is_display_safe_single_line_utf8(secret.bytes())) {
       throw std::runtime_error(
           "secret is not a non-empty display-safe single-line UTF-8 value");
@@ -559,14 +602,20 @@ int execute(const command_line &command, std::ostream &output,
     return 0;
   }
   case operation::remove: {
-    auto vault = make_client(command);
-    vault.remove(command.secret_id);
+    perform(command, read_hidden_input, [&](client &vault, auto... password) {
+      vault.remove(command.secret_id, password...);
+    });
     output << "removed " << command.secret_id << '\n';
     return 0;
   }
   case operation::list: {
-    auto vault = make_client(command);
-    for (const auto &identifier : vault.list()) {
+    auto ids = perform(
+        command, read_hidden_input, [&](client &vault, auto... password) {
+          return command.pattern.empty()
+                     ? vault.list(password...)
+                     : vault.list_matching(command.pattern, password...);
+        });
+    for (const auto &identifier : ids) {
       output << identifier << '\n';
     }
     return 0;

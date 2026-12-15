@@ -1,5 +1,6 @@
 #pragma once
 
+#include <chrono>
 #include <cstddef>
 #include <span>
 #include <string>
@@ -12,8 +13,10 @@ namespace z::vault::io {
                              std::string &diagnostic) noexcept;
 
 /** Reads exactly the supplied number of bytes unless EOF or an error occurs. */
-[[nodiscard]] bool read_all(int fd, std::span<std::byte> data,
-                            std::string &diagnostic) noexcept;
+[[nodiscard]] bool
+read_all(int fd, std::span<std::byte> data, std::string &diagnostic,
+         std::chrono::steady_clock::time_point deadline =
+             std::chrono::steady_clock::time_point::max()) noexcept;
 
 /** Applies send and receive socket timeouts. */
 [[nodiscard]] bool set_socket_timeout(int fd, unsigned timeout_ms,

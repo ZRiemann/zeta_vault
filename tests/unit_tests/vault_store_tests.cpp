@@ -210,6 +210,20 @@ TEST(vault_store, prevents_concurrent_open_of_same_file) {
   EXPECT_THROW(vault_store(path, "password"), std::runtime_error);
 }
 
+TEST(vault_store, synthetic_values_are_scoped_to_vault_and_never_stored) {
+  temporary_directory directory;
+  vault_store a(directory.path() / "a", "password");
+  vault_store b(directory.path() / "b", "password");
+  const auto first = a.synthetic_value("missing");
+  const auto second = b.synthetic_value("missing");
+  EXPECT_FALSE(std::ranges::equal(first.view(), second.view()));
+  EXPECT_TRUE(a.list().empty());
+  EXPECT_THROW(static_cast<void>(a.get("missing")), std::out_of_range);
+  a.lock();
+  EXPECT_THROW(static_cast<void>(a.synthetic_value("missing")),
+               std::logic_error);
+}
+
 TEST(vault_store, lock_erases_runtime_access) {
   temporary_directory directory;
   vault_store store{directory.path() / "vault.bin", "password"};

@@ -9,7 +9,7 @@
 #include <zpp/wire/size_counter.h>
 #include <zpp/wire/writer.h>
 
-#include "common/secret_id.h"
+#include "common/secret_id_pattern.h"
 
 namespace z::vault::protocol {
 namespace {
@@ -177,6 +177,30 @@ bool decode_id_request(std::span<const std::byte> payload,
   return true;
 }
 
+std::vector<std::byte> encode_list_request(std::string_view pattern) {
+  if (!is_valid_secret_id_pattern(pattern)) {
+    throw std::invalid_argument("invalid list pattern");
+  }
+  return encode_payload(
+      [pattern](auto &writer) { return write_string(writer, pattern); });
+}
+
+bool decode_list_request(std::span<const std::byte> payload,
+                         std::string &pattern, std::string &diagnostic) {
+  diagnostic.clear();
+  if (payload.empty()) {
+    pattern = "*";
+    return true;
+  }
+  z::wire::reader reader{payload};
+  if (!read_string(reader, pattern, maximum_secret_id_pattern_size) ||
+      !reader.complete() || !is_valid_secret_id_pattern(pattern)) {
+    diagnostic = "invalid list pattern payload";
+    return false;
+  }
+  return true;
+}
+
 std::vector<std::byte> encode_put_request(std::string_view secret_id,
                                           std::span<const std::byte> secret) {
   if (!is_valid_secret_id(secret_id) || secret.size() > maximum_payload_size) {
@@ -300,6 +324,8 @@ bool is_matching_response(message_type request,
 
 message_type response_type(message_type request) {
   switch (request) {
+  case message_type::auth_proof_request:
+    return message_type::auth_proof_response;
   case message_type::ping_request:
     return message_type::ping_response;
   case message_type::put_secret_request:

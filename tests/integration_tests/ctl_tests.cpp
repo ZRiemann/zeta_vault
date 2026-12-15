@@ -1,6 +1,6 @@
 #include <array>
+#include <atomic>
 #include <chrono>
-#include <csignal>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
@@ -21,9 +21,11 @@
 
 #include <gtest/gtest.h>
 
+#include <zeta_vault/zeta_vault.hpp>
+
 #include "ctl/ctl.h"
 #include "server/server.h"
-#include "storage/vault_store.h"
+#include "test_permissions.h"
 
 namespace z::vault::ctl {
 namespace {
@@ -63,36 +65,6 @@ public:
 
 private:
   std::filesystem::path path_;
-};
-
-/** Stops and joins one server thread on every exit path. */
-class server_thread_guard {
-public:
-  /** Starts guarding an existing server thread. */
-  server_thread_guard(volatile std::sig_atomic_t &stop_requested,
-                      std::thread &thread) noexcept
-      : stop_requested_(stop_requested), thread_(thread) {}
-
-  /** Server thread guards are not copyable. */
-  server_thread_guard(const server_thread_guard &) = delete;
-
-  /** Server thread guards are not copy assignable. */
-  server_thread_guard &operator=(const server_thread_guard &) = delete;
-
-  /** Stops and joins the guarded thread. */
-  ~server_thread_guard() noexcept { stop(); }
-
-  /** Stops and joins the guarded thread once. */
-  void stop() noexcept {
-    stop_requested_ = 1;
-    if (thread_.joinable()) {
-      thread_.join();
-    }
-  }
-
-private:
-  volatile std::sig_atomic_t &stop_requested_;
-  std::thread &thread_;
 };
 
 void write_test_file(const std::filesystem::path &path,
@@ -185,6 +157,23 @@ int invoke_with_terminal_output(std::vector<std::string> arguments,
                                   error, output_is_terminal);
 }
 
+TEST(ctl, rejects_invalid_filters_and_wildcard_ids_before_connecting) {
+  std::string output, error;
+  for (auto pattern : {"", "**", "x*y", "*x*y*"}) {
+    EXPECT_EQ(
+        invoke({"zeta_vault_ctl", "--socket", "/missing", "list", pattern},
+               output, error),
+        2);
+    EXPECT_NE(error.find("invalid list pattern"), std::string::npos);
+  }
+  EXPECT_EQ(invoke({"zeta_vault_ctl", "list", "a", "b"}, output, error), 2);
+  for (auto command : {"get", "put"}) {
+    EXPECT_EQ(invoke({"zeta_vault_ctl", command, "*", "file"}, output, error),
+              2);
+  }
+  EXPECT_EQ(invoke({"zeta_vault_ctl", "remove", "*"}, output, error), 2);
+}
+
 TEST(ctl, reads_and_validates_hidden_input_before_connecting) {
   temporary_directory directory;
   const auto missing_endpoint = (directory.path() / "missing.sock").string();
@@ -231,29 +220,59 @@ TEST(ctl, reads_and_validates_hidden_input_before_connecting) {
   EXPECT_EQ(error.find("connect:"), std::string::npos);
 }
 
+TEST(ctl, prompts_once_after_disconnect_and_never_retries_wrong_password) {
+  temporary_directory directory;
+  test::running_server service{directory.path()};
+  std::string output, error;
+  int prompts = 0;
+  const hidden_input_reader reader =
+      [&](std::string_view prompt, std::size_t limit, std::string_view name) {
+        ++prompts;
+        if (name == "UTF-8 secret")
+          return make_secret_input("test secret value");
+        EXPECT_EQ(prompt, "Vault master password: ");
+        EXPECT_EQ(limit, 4096U);
+        EXPECT_EQ(name, "master password");
+        // A second client can only complete while the first socket is closed.
+        client{service.endpoint, 1000}.ping();
+        return make_secret_input(test::running_server::password);
+      };
+  EXPECT_EQ(invoke_with_hidden_input({"zeta_vault_ctl", "--socket",
+                                      service.endpoint, "put-utf8", "example"},
+                                     reader, output, error),
+            0);
+  EXPECT_EQ(prompts, 2);
+  EXPECT_TRUE(error.empty());
+  EXPECT_EQ(output.find("test secret value"), std::string::npos);
+  prompts = 0;
+  EXPECT_EQ(invoke_with_hidden_input({"zeta_vault_ctl", "--socket",
+                                      service.endpoint, "list", "*amp*"},
+                                     reader, output, error),
+            0);
+  EXPECT_EQ(prompts, 1);
+  EXPECT_EQ(output, "example\n");
+  prompts = 0;
+  const hidden_input_reader wrong = [&](std::string_view, std::size_t,
+                                        std::string_view) {
+    ++prompts;
+    return make_secret_input("wrong password bytes");
+  };
+  EXPECT_EQ(invoke_with_hidden_input({"zeta_vault_ctl", "--socket",
+                                      service.endpoint, "remove", "example"},
+                                     wrong, output, error),
+            1);
+  EXPECT_EQ(prompts, 1);
+  EXPECT_TRUE(output.empty());
+  EXPECT_EQ(error.find("wrong password bytes"), std::string::npos);
+  EXPECT_EQ(error.find("test secret value"), std::string::npos);
+  EXPECT_EQ(
+      client{service.endpoint}.list(test::running_server::password).size(), 1U);
+}
+
 TEST(ctl, completes_binary_file_lifecycle_and_enforces_file_safety) {
   temporary_directory directory;
-  const auto vault_path = directory.path() / "vault.bin";
-  const auto endpoint = (directory.path() / "vault.sock").string();
-
-  volatile std::sig_atomic_t stop_requested = 0;
-  auto store = std::make_unique<vault_store>(vault_path, "ctl password");
-  server service{{vault_path, endpoint}, std::move(store)};
-  int server_result = -1;
-  std::string server_error;
-  std::thread server_thread{[&] {
-    try {
-      server_result = service.run(stop_requested);
-    } catch (const std::exception &exception) {
-      server_error = exception.what();
-    }
-  }};
-  server_thread_guard thread_guard{stop_requested, server_thread};
-  for (int attempt = 0; attempt < 100 && !std::filesystem::exists(endpoint);
-       ++attempt) {
-    std::this_thread::sleep_for(std::chrono::milliseconds{20});
-  }
-  ASSERT_TRUE(std::filesystem::exists(endpoint));
+  test::running_server service{directory.path(), test::permissions_for_self()};
+  const auto &endpoint = service.endpoint;
 
   const std::array<std::byte, 5> expected{
       std::byte{0}, std::byte{1}, std::byte{2}, std::byte{0xff}, std::byte{4}};
@@ -350,6 +369,14 @@ TEST(ctl, completes_binary_file_lifecycle_and_enforces_file_safety) {
       invoke({"zeta_vault_ctl", "--socket", endpoint, "list"}, output, error),
       0);
   EXPECT_EQ(output, "alpha_secret\nbinary_secret\nutf8_secret\n");
+  EXPECT_EQ(invoke({"zeta_vault_ctl", "--socket", endpoint, "list", "*nar*"},
+                   output, error),
+            0);
+  EXPECT_EQ(output, "binary_secret\n");
+  EXPECT_EQ(invoke({"zeta_vault_ctl", "--socket", endpoint, "list", "absent*"},
+                   output, error),
+            0);
+  EXPECT_TRUE(output.empty());
   EXPECT_TRUE(error.empty());
 
   EXPECT_EQ(invoke({"zeta_vault_ctl", "--socket", endpoint, "get",
@@ -436,10 +463,6 @@ TEST(ctl, completes_binary_file_lifecycle_and_enforces_file_safety) {
       invoke({"zeta_vault_ctl", "--socket", endpoint, "list"}, output, error),
       0);
   EXPECT_TRUE(output.empty());
-
-  thread_guard.stop();
-  EXPECT_TRUE(server_error.empty()) << server_error;
-  EXPECT_EQ(server_result, 0);
 }
 
 } // namespace

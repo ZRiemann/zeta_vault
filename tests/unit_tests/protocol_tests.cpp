@@ -2,6 +2,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -64,6 +65,31 @@ TEST(protocol, validates_lowercase_c_style_secret_identifiers) {
   EXPECT_FALSE(is_valid_secret_id("agent-openai"));
   EXPECT_FALSE(is_valid_secret_id("agent openai"));
   EXPECT_FALSE(is_valid_secret_id("agent_\xc3\xa9"));
+}
+
+TEST(protocol, list_payload_distinguishes_legacy_from_empty_pattern) {
+  std::string pattern;
+  std::string diagnostic;
+  ASSERT_TRUE(decode_list_request({}, pattern, diagnostic));
+  EXPECT_EQ(pattern, "*");
+  const auto longest = "*" + std::string(maximum_secret_id_size, 'a') + "*";
+  for (const std::string &value :
+       std::vector<std::string>{"*", "foo", "foo*", "*bar", "*foo*", longest}) {
+    auto payload = encode_list_request(value);
+    ASSERT_TRUE(decode_list_request(payload, pattern, diagnostic));
+    EXPECT_EQ(pattern, value);
+    payload.push_back(std::byte{0});
+    EXPECT_FALSE(decode_list_request(payload, pattern, diagnostic));
+    payload.resize(payload.size() - 2);
+    EXPECT_FALSE(decode_list_request(payload, pattern, diagnostic));
+  }
+  EXPECT_THROW((void)encode_list_request(""), std::invalid_argument);
+  EXPECT_THROW((void)encode_list_request("a*b"), std::invalid_argument);
+  const std::array<std::byte, 4> empty_string{};
+  EXPECT_FALSE(decode_list_request(empty_string, pattern, diagnostic));
+  auto invalid = encode_list_request("ab");
+  invalid.back() = std::byte{0};
+  EXPECT_FALSE(decode_list_request(invalid, pattern, diagnostic));
 }
 
 TEST(protocol, round_trips_sorted_secret_identifier_lists) {

@@ -1,12 +1,13 @@
 add_library(zeta_vault_protocol STATIC
-  protocol/protocol.cpp)
+  protocol/protocol.cpp
+  protocol/password_auth.cpp)
 add_library(zeta_vault::protocol ALIAS zeta_vault_protocol)
 target_include_directories(zeta_vault_protocol
   PUBLIC
     $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/include>
   PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR})
-target_link_libraries(zeta_vault_protocol PUBLIC zpp::zpp)
+target_link_libraries(zeta_vault_protocol PUBLIC zpp::zpp ${ZETA_VAULT_SODIUM_TARGET})
 zeta_vault_enable_warnings(zeta_vault_protocol)
 
 add_library(zeta_vault_common STATIC
@@ -69,7 +70,9 @@ target_include_directories(zeta_vault_cpp INTERFACE
 target_link_libraries(zeta_vault_cpp INTERFACE zeta_vault_c)
 
 add_library(zeta_vault_server_core STATIC
-  server/server.cpp)
+  server/server.cpp
+  server/session.cpp
+  server/permission_registry.cpp)
 target_compile_definitions(zeta_vault_server_core PRIVATE _GNU_SOURCE)
 target_include_directories(zeta_vault_server_core
   PUBLIC

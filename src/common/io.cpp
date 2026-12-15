@@ -1,12 +1,16 @@
 #include "common/io.h"
 
+#include <algorithm>
 #include <cerrno>
+#include <climits>
+#include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <stdexcept>
 #include <string>
 
+#include <poll.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/types.h>
@@ -46,11 +50,26 @@ bool write_all(int fd, std::span<const std::byte> data,
   return true;
 }
 
-bool read_all(int fd, std::span<std::byte> data,
-              std::string &diagnostic) noexcept {
+bool read_all(int fd, std::span<std::byte> data, std::string &diagnostic,
+              std::chrono::steady_clock::time_point deadline) noexcept {
   diagnostic.clear();
   std::size_t offset{0};
   while (offset < data.size()) {
+    if (deadline != std::chrono::steady_clock::time_point::max()) {
+      const auto remaining = std::chrono::ceil<std::chrono::milliseconds>(
+          deadline - std::chrono::steady_clock::now());
+      pollfd socket{fd, POLLIN, 0};
+      const auto wait_ms =
+          std::clamp<std::int64_t>(remaining.count(), 0, INT_MAX);
+      const int ready =
+          wait_ms == 0 ? 0 : ::poll(&socket, 1, static_cast<int>(wait_ms));
+      if (ready < 0 && errno == EINTR)
+        continue;
+      if (ready <= 0) {
+        diagnostic = ready == 0 ? "request expired" : errno_message("poll");
+        return false;
+      }
+    }
     const auto received =
         ::recv(fd, data.data() + offset, data.size() - offset, 0);
     if (received < 0) {
@@ -92,8 +111,7 @@ std::string default_endpoint() {
       runtime != nullptr && *runtime != '\0') {
     return std::string{runtime} + "/zeta/vault.sock";
   }
-  return "/tmp/zeta-vault-" + std::to_string(::geteuid()) +
-         "/vault.sock";
+  return "/tmp/zeta-vault-" + std::to_string(::geteuid()) + "/vault.sock";
 }
 
 std::string default_vault_path() {
@@ -116,7 +134,7 @@ void ensure_private_parent(std::string_view path) {
     throw std::runtime_error(errno_message("chmod private directory"));
   }
 
-  struct stat metadata {};
+  struct stat metadata{};
   if (::lstat(parent.c_str(), &metadata) != 0) {
     throw std::runtime_error(errno_message("lstat private directory"));
   }

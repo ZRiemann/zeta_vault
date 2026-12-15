@@ -33,10 +33,57 @@ Payload strings and byte arrays use a little-endian u32 length followed by
 exact bytes. The protocol is internal to the C SDK and server; third-party
 languages should bind the C ABI rather than reproduce the wire format.
 
-Message types 11 and 12 are the list request and response. The request payload
-is empty. The response data is a u32 count followed by length-prefixed IDs,
+Message types 11 and 12 are the list request and response. An empty payload
+requests all visible IDs. Otherwise the request contains exactly one nonempty
+length-prefixed pattern (at most 65 bytes). The original payload, including
+any filter, is bound to the proof. Clients propagate rejection by older
+servers without retrying an unfiltered query.
+
+The CLI, protocol and registry share validation of exact IDs, ~prefix*~,
+~*suffix~, ~*part*~ and ~*~. Only list queries and get, put and list grants
+accept patterns. Remove grants and individual data operations require exact
+IDs. The server applies the query and the union of list grants before encoding
+the response. Any nonempty list grant array skips the challenge even for zero
+matches. Without grants the proof authorizes just the requested query.
+
+Response data is a u32 count followed by length-prefixed IDs,
 strictly sorted and unique. A response contains at most 10000 IDs. All IDs
 match ~^[a-z][a-z0-9_]{0,62}$~.
+
+** One-operation authentication
+
+At startup the registry indexes a digest only when both the application and
+the executable are enabled. Each optional ~enabled~ flag defaults to true.
+Disabled entries skip digest format and uniqueness checks only. The loader
+still checks structure, types, unique application names and permission rules.
+Groups without active executables leave no runtime state. Restart to reload.
+
+The SDK and server both verify the effective UID with ~SO_PEERCRED~.
+Once per accepted connection the server opens the kernel peer PID's ~/proc/<pid>/exe~ and streams its bytes into SHA-512. The registry
+maps a digest to one application's exemptions. Unavailable identity evidence
+or an empty registry always requires proof for data access. The server validates
+the request and checks the operation and ID before consulting the store.
+
+When a proof is required, the original response has status ~ACCESS_DENIED~
+and data consisting of u16 format 1, 16 bytes of per-start random salt and a
+32-byte random nonce. Both sides derive a 32-byte key with libsodium Argon2id13
+using MODERATE limits and the startup master password. The server retains only
+the derived authentication key and salt. The SDK derives its key only when
+challenged with a caller-supplied password.
+
+Type 13 carries a raw 32-byte HMAC-SHA-256 over these concatenated bytes.
+
+1. ASCII ~ZVLT-password-v1~ without a terminator
+2. u16 protocol version, u16 original message type and u64 original request ID
+3. Authentication salt and nonce
+4. SHA-512 of the exact original payload
+
+The server retains at most one validated operation per connection. The proof
+consumes it before execution. Type 14 returns the operation result under the
+proof request ID. The next ordinary request, disconnect or a 10-second
+monotonic deadline discards pending state. Five failed proofs in a 10-second
+window suppress new challenges until the window ends across all connections.
+Exempt operations continue to work. Lock erases both keys until restart.
 
 * Storage v1
 
@@ -52,13 +99,20 @@ v0.2 tooling.
 
 * Security boundary
 
-The initial boundary assumes the user's account and kernel are trusted. It
-defends primarily against plaintext files, shell history, environment leakage,
-accidental broad filesystem permissions, corrupted ciphertext, concurrent
-writers, and clients from a different UID. It does not defend against malware,
-debuggers, or an impersonating process already running under the same UID.
-Bidirectional ~SO_PEERCRED~ same-UID validation remains the only authorization
-boundary; there is no administrator password, role, or ACL.
+For an exempt full-wildcard read, a missing ID outside the list grants returns
+the first 16 bytes of HMAC-SHA-256 over the ID as 32 lowercase hex characters.
+The store derives a temporary subkey from the vault key using libsodium
+~crypto_kdf~, context ~ZVMask01~ and subkey ID 1. The value stays stable across
+saves and restarts with the same vault key. No synthetic entry is stored.
+Other authorized reads preserve missing-ID errors.
+
+This level limits accidental use of the SDK. The administrator must protect
+the plaintext registry and the execution environment. A digest covers neither
+loaded plugins nor control of the process or a transferred connection. The
+same UID can launch registered tools. These checks do not isolate hostile
+same-UID code or authenticate a socket against same-UID impersonation. A
+captured password proof permits offline guesses. Use a strong master password.
+Masking cannot conceal length, content format, timing or downstream behavior.
 
 * Planned evolution
 

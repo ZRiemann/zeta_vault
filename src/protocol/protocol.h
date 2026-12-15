@@ -34,6 +34,8 @@ enum class message_type : std::uint16_t {
   lock_response = 10,
   list_secrets_request = 11,
   list_secrets_response = 12,
+  auth_proof_request = 13,
+  auth_proof_response = 14,
 };
 
 /** Decoded fixed frame header. */
@@ -69,6 +71,15 @@ encode_id_request(std::string_view secret_id);
 [[nodiscard]] bool decode_id_request(std::span<const std::byte> payload,
                                      std::string &secret_id,
                                      std::string &diagnostic);
+
+/** Encodes an explicit list filter as a length-prefixed pattern. */
+[[nodiscard]] std::vector<std::byte>
+encode_list_request(std::string_view pattern);
+
+/** Decodes a filter, mapping an empty legacy payload to all visible IDs. */
+[[nodiscard]] bool decode_list_request(std::span<const std::byte> payload,
+                                       std::string &pattern,
+                                       std::string &diagnostic);
 
 /** Encodes a put-secret request payload. */
 [[nodiscard]] std::vector<std::byte>
