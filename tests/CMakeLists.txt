@@ -1,3 +1,3 @@
-find_package(GTest CONFIG REQUIRED)
+forge_find_package(GTest)
 add_subdirectory(unit_tests)
 add_subdirectory(integration_tests)

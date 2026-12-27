@@ -50,28 +50,12 @@ if(ZETA_CMAKE_UTIL_DIR AND EXISTS "${ZETA_CMAKE_UTIL_DIR}/common.cmake")
   include("${ZETA_CMAKE_UTIL_DIR}/common.cmake")
 endif()
 
-set(ZETA_DEPS_CMAKE_DIR "" CACHE PATH
-    "Path to installed zeta_forge deps CMake package files")
-if(ZETA_DEPS_CMAKE_DIR)
-  list(PREPEND CMAKE_PREFIX_PATH "${ZETA_DEPS_CMAKE_DIR}")
-endif()
-
+include("${CMAKE_INSTALL_PREFIX}/lib/cmake/zeta_deps/ForgePackages.cmake")
 find_package(Threads REQUIRED)
-find_package(zpp 1.0 CONFIG REQUIRED)
+forge_find_package(zpp 2.0.0)
 
-find_package(sodium CONFIG QUIET)
-find_package(libsodium CONFIG QUIET)
-find_package(unofficial-sodium CONFIG QUIET)
-if(TARGET sodium::sodium)
-  set(ZETA_VAULT_SODIUM_TARGET sodium::sodium)
-elseif(TARGET libsodium::libsodium)
-  set(ZETA_VAULT_SODIUM_TARGET libsodium::libsodium)
-elseif(TARGET unofficial-sodium::sodium)
-  set(ZETA_VAULT_SODIUM_TARGET unofficial-sodium::sodium)
-else()
-  message(FATAL_ERROR
-          "libsodium target not found. Install zeta_forge deps first.")
-endif()
+forge_find_package(libsodium)
+set(ZETA_VAULT_SODIUM_TARGET libsodium::libsodium)
 
 function(zeta_vault_enable_warnings target)
   if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")

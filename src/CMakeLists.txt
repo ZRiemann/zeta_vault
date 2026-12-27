@@ -117,6 +117,10 @@ add_executable(zeta_vault_ctl
 target_include_directories(zeta_vault_ctl PRIVATE
   ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(zeta_vault_ctl PRIVATE zeta_vault_ctl_core)
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  # Resolve the adjacent Vault client before an inherited LD_LIBRARY_PATH.
+  target_link_options(zeta_vault_ctl PRIVATE "LINKER:--disable-new-dtags")
+endif()
 set_target_properties(zeta_vault_ctl PROPERTIES
   INSTALL_RPATH "$ORIGIN/../lib")
 zeta_vault_enable_warnings(zeta_vault_ctl)

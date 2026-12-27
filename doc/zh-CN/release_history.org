@@ -1,5 +1,14 @@
 #+TITLE: zeta_vault 发布历史
 
+** v1.5.0 - 2026-12-27T13:30:14Z
+:PROPERTIES:
+:CUSTOM_ID: v1.5.0
+:END:
+
+- 配置 Vault 前，按构建类型安装 zpp 2.x（最低 2.0.0）及 Forge 依赖。导出的包会检查 C 库位置。
+- Linux 下安装的 CLI 优先加载相邻目录的库，优先级高于继承的 =LD_LIBRARY_PATH= 。Debug 应使用独立的保险库文件和套接字。
+- 使用 zpp 2.0.0 时，Release 和 Debug 各通过 40 项测试。两者均在配置阶段拒绝 zpp 1.6.0。将另一构建类型的库目录加入搜索路径后，两个 CLI 仍加载各自的库。
+
 ** v1.4.0 - 2026-12-15T11:44:02Z
 :PROPERTIES:
 :CUSTOM_ID: v1.4.0

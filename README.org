@@ -20,6 +20,35 @@ The stable SDK boundary is C. C++ users include
 ~<zeta_vault/zeta_vault.hpp>~, a header-only RAII wrapper implemented entirely
 in terms of the C ABI. There is no separate C++ ABI library.
 
+** Installed commands and separate test data
+
+Source =~/git/zsa/env.sh= after installation. Check =command -v zeta_vault_server=
+and =command -v zeta_vault_ctl= for the selected Release binaries. Pin the
+absolute Release executable in service definitions. Verify client SHA-512
+registrations after rebuilding authorized clients.
+
+Both profiles default to =~/.local/share/zeta/vault.bin= and
+=$XDG_RUNTIME_DIR/zeta/vault.sock= (fallback =/tmp/zeta-vault-<uid>/vault.sock=).
+Selecting Debug alone can open the live vault. Use private directories
+(mode 0700), test secrets and a separate password entered interactively.
+This example requires XDG_RUNTIME_DIR and grants no password exemptions.
+If needed, pass a separate test-only =--permission= file.
+
+#+begin_src bash
+root="${ZETA_INSTALL_ROOT:-$HOME/.local/zetax}"
+"$root/Debug/bin/zeta_vault_server" \
+  --vault "$HOME/.local/share/zeta-debug/vault.bin" \
+  --socket "${XDG_RUNTIME_DIR:?}/zeta-debug/vault.sock"
+#+end_src
+
+In a second terminal select the same root and test socket explicitly.
+Omitting the socket can connect to the live service.
+
+#+begin_src bash
+"${ZETA_INSTALL_ROOT:-$HOME/.local/zetax}/Debug/bin/zeta_vault_ctl" \
+  --socket "${XDG_RUNTIME_DIR:?}/zeta-debug/vault.sock" list
+#+end_src
+
 ** Registering applications
 
 #+begin_example
@@ -203,7 +232,7 @@ its own process memory.
 
 Dependencies are supplied by ZetaX repositories:
 
-- ~zpp >= 1.0~;
+- ~zpp >= 2.0.0, < 3.0.0~;
 - libsodium from ~zeta_forge deps~;
 - GTest when tests are enabled.
 
@@ -215,18 +244,20 @@ The preferred entry point mirrors other ZetaX C++ projects:
 #+end_src
 
 Direct CMake configuration is also supported when the installed ~zpp~ and
-~zeta_deps~ package directories are present in ~CMAKE_PREFIX_PATH~:
+~zeta_deps~ packages share the selected profile prefix:
 
 #+begin_src sh
 cmake -S . -B build -G Ninja \
   -DCMAKE_BUILD_TYPE=Debug \
-  -DCMAKE_PREFIX_PATH="$ZETAX_ROOT/install" \
-  -DZETA_DEPS_CMAKE_DIR="$ZETAX_ROOT/install/lib/cmake/zeta_deps/Debug"
+  -DCMAKE_INSTALL_PREFIX="${ZETA_INSTALL_ROOT:-$HOME/.local/zetax}/Debug"
 cmake --build build
 ctest --test-dir build --output-on-failure
 #+end_src
 
-The exact install prefix depends on the local ~zeta_forge~ configuration.
+On Linux, run the installed client from ~<root>/Debug/bin/zeta_vault_ctl~
+or ~<root>/Release/bin/zeta_vault_ctl~. Its ELF RPATH searches ~$ORIGIN/../lib~
+before an inherited ~LD_LIBRARY_PATH~. Install the matching C library with the
+tool. Forge leaves the original flat installation and the shell PATH alone.
 
 ** Run
 

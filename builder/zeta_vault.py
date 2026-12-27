@@ -53,20 +53,6 @@ class ZetaVaultBuilder(CMakeProjectBuilder):
         return self.repo_config.source_dir("ZETA_VAULT_SRC_DIR")
 
     @property
-    def cmake_util_dir(self) -> Path:
-        """Return the shared zeta_forge CMake utility directory."""
-
-        return self.repo_config.forge_root / "cmake_util"
-
-    @property
-    def zeta_deps_cmake_dir(self) -> Path:
-        """Return the installed shared-dependency package directory."""
-
-        return (
-            self.repo_config.install_prefix / "lib" / "cmake" / "zeta_deps" / self.args.build_type
-        )
-
-    @property
     def missing_source_hint(self) -> str:
         """Return guidance for resolving a missing source checkout."""
 
@@ -79,28 +65,9 @@ class ZetaVaultBuilder(CMakeProjectBuilder):
         """Validate the shared ZetaX build environment."""
 
         super().validate()
-        if not (self.cmake_util_dir / "common.cmake").is_file():
-            raise RuntimeError(
-                f"zeta_forge cmake_util not found: {self.cmake_util_dir}\n"
-                "Ensure $ZETAX_ROOT/zeta_forge/cmake_util exists before "
-                "building zeta_vault."
-            )
-        if not self.zeta_deps_cmake_dir.is_dir():
-            raise RuntimeError(
-                "ZetaX dependency package configs not found: "
-                f"{self.zeta_deps_cmake_dir}\n"
-                "Install the shared dependency environment first with: "
-                "$ZETAX_ROOT/zeta_forge/zbuild.py install deps --profile "
-                f"{self.args.build_type.lower()}"
-            )
+        self.validate_workspace("zpp")
 
-        candidates = (
-            self.zeta_deps_cmake_dir / "libsodium-config.cmake",
-            self.repo_config.install_prefix / "lib/cmake/sodium/sodiumConfig.cmake",
-            self.repo_config.install_prefix
-            / "lib/cmake/unofficial-sodium/unofficial-sodium-config.cmake",
-        )
-        if not any(path.is_file() for path in candidates):
+        if not (self.layout.deps / "libsodium-config.cmake").is_file():
             raise RuntimeError(
                 f"libsodium package configuration is missing for {self.args.build_type}; "
                 f"prepare Forge install deps --profile {self.args.build_type.lower()} separately"
@@ -124,26 +91,8 @@ class ZetaVaultBuilder(CMakeProjectBuilder):
     def configure_command(self) -> list[object]:
         """Create the canonical zeta_vault CMake configure command."""
 
-        cmake_prefix_paths = [
-            str(self.zeta_deps_cmake_dir),
-            str(self.repo_config.install_prefix),
-        ]
         return [
-            "cmake",
-            "-S",
-            self.source_dir,
-            "-B",
-            self.build_dir,
-            "-G",
-            "Ninja",
-            "-Wno-dev",
-            f"-DCMAKE_BUILD_TYPE={self.args.build_type}",
-            "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON",
-            f"-DCMAKE_PREFIX_PATH={';'.join(cmake_prefix_paths)}",
-            f"-DCMAKE_INSTALL_PREFIX={self.repo_config.install_prefix}",
-            f"-DCMAKE_CXX_STANDARD={self.repo_config.cxx_standard}",
-            f"-DZETA_CMAKE_UTIL_DIR={self.cmake_util_dir}",
-            f"-DZETA_DEPS_CMAKE_DIR={self.zeta_deps_cmake_dir}",
+            *self.workspace_arguments(),
             (f"-DZETA_VAULT_BUILD_TESTS={cmake_bool(self.typed_args.build_tests)}"),
             (f"-DZETA_VAULT_BUILD_EXAMPLES={cmake_bool(self.typed_args.build_examples)}"),
         ]

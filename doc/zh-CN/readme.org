@@ -23,6 +23,33 @@ zeta_agent / zeta_trader / 第三方程序
 运行 ~zeta_vault_server -h~ 或 ~zeta_vault_server --help~ 可查看启动选项，
 无需输入主密码，也不会启动服务。
 
+** 运行版本与测试数据隔离
+
+安装后执行 =source ~/git/zsa/env.sh= ，用 =command -v zeta_vault_server=
+和 =command -v zeta_vault_ctl= 确认两者均来自 Release。正式服务应固定使用
+Release 可执行文件的绝对路径。重新编译授权客户端后，请核对其 SHA-512 登记。
+
+两种配置默认共用 =~/.local/share/zeta/vault.bin= 和
+=$XDG_RUNTIME_DIR/zeta/vault.sock= ，后者在运行目录未设置时回退到
+=/tmp/zeta-vault-<uid>/vault.sock= 。只切换 Debug 可执行文件仍可能打开正式库。
+调试时使用独立私有目录（0700）、测试数据和交互输入的测试专用主密码。
+以下示例要求已设置 XDG_RUNTIME_DIR，默认不授予业务操作免密权限。
+需要免密测试时用 =--permission= 指定单独的测试权限文件。
+
+#+begin_src bash
+root="${ZETA_INSTALL_ROOT:-$HOME/.local/zetax}"
+"$root/Debug/bin/zeta_vault_server" \
+  --vault "$HOME/.local/share/zeta-debug/vault.bin" \
+  --socket "${XDG_RUNTIME_DIR:?}/zeta-debug/vault.sock"
+#+end_src
+
+在另一终端使用相同安装根目录，显式指定测试套接字。省略该参数可能连到正式服务。
+
+#+begin_src bash
+"${ZETA_INSTALL_ROOT:-$HOME/.local/zetax}/Debug/bin/zeta_vault_ctl" \
+  --socket "${XDG_RUNTIME_DIR:?}/zeta-debug/vault.sock" list
+#+end_src
+
 ** 注册客户端
 
 #+begin_example
@@ -171,7 +198,7 @@ stdout，也拒绝空值、二进制、多行、非法 UTF-8 以及终端控制�
 
 ** 构建
 
-依赖由 ZetaX 统一提供：~zpp >= 1.0~、~zeta_forge deps~ 中的
+依赖由 ZetaX 统一提供：~zpp >= 2.0.0, < 3.0.0~、~zeta_forge deps~ 中的
 libsodium，以及启用测试时使用的 GTest。
 
 推荐使用与其他 ZetaX C++ 项目一致的入口：
@@ -184,17 +211,21 @@ libsodium，以及启用测试时使用的 GTest。
 ./zbuild.py install --profile debug
 #+end_src
 
-在 ~CMAKE_PREFIX_PATH~ 已包含安装后的 ~zpp~ 和 ~zeta_deps~ 时，也可以直接
+在所选配置前缀已安装 ~zpp~ 和 ~zeta_deps~ 时，也可以直接
 使用 CMake：
 
 #+begin_src sh
 cmake -S . -B build -G Ninja \
   -DCMAKE_BUILD_TYPE=Debug \
-  -DCMAKE_PREFIX_PATH="$ZETAX_ROOT/install" \
-  -DZETA_DEPS_CMAKE_DIR="$ZETAX_ROOT/install/lib/cmake/zeta_deps/Debug"
+  -DCMAKE_INSTALL_PREFIX="${ZETA_INSTALL_ROOT:-$HOME/.local/zetax}/Debug"
 cmake --build build
 ctest --test-dir build --output-on-failure
 #+end_src
+
+Linux 从 ~<root>/Debug/bin/zeta_vault_ctl~ 或 ~<root>/Release/bin/zeta_vault_ctl~
+启动已安装的客户端。ELF RPATH 使加载器优先在 ~$ORIGIN/../lib~ 查找配套的 C 库，
+然后才使用继承的 ~LD_LIBRARY_PATH~ 。命令行工具和 C 库需配套安装。
+Forge 保留原有平铺安装，不修改 shell 的 PATH。
 
 ** 当前存储范围与兼容性
 

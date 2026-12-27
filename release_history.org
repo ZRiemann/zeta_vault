@@ -1,5 +1,14 @@
 #+TITLE: zeta_vault Release History
 
+** v1.5.0 - 2026-12-27T13:30:14Z
+:PROPERTIES:
+:CUSTOM_ID: v1.5.0
+:END:
+
+- Install zpp 2.x (minimum 2.0.0) and Forge dependencies for each build profile before configuring Vault. The exported package checks the C library location.
+- On Linux, the installed CLI prefers its adjacent library over an inherited =LD_LIBRARY_PATH=. Use a separate vault file and socket for Debug.
+- Release and Debug each passed 40 tests with zpp 2.0.0 and rejected zpp 1.6.0 at configuration. Both CLIs loaded their own library with the opposite profile on the search path.
+
 ** v1.4.0 - 2026-12-15T11:44:02Z
 :PROPERTIES:
 :CUSTOM_ID: v1.4.0
