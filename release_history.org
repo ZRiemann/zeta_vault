@@ -1,5 +1,14 @@
 #+TITLE: zeta_vault Release History
 
+** v1.6.0 - 2026-12-28T06:30:23Z
+:PROPERTIES:
+:CUSTOM_ID: v1.6.0
+:END:
+
+- Use the Markdown project entry point and move the English architecture guide.
+- Retire duplicate translations while retaining the English operational guidance.
+- Staged whitespace checked. No builds or runtime tests ran for this release commit.
+
 ** v1.5.0 - 2026-12-27T13:30:14Z
 :PROPERTIES:
 :CUSTOM_ID: v1.5.0
